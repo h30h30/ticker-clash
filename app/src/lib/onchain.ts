@@ -19,8 +19,18 @@ import {
   DEVNET_RPC,
   MAGICBLOCK_ER_RPC,
   PROGRAM_ID_STR,
+  DELEGATION_PROGRAM_ID,
+  MAGICBLOCK_ER_VALIDATOR,
+  MAGIC_CONTEXT_ID,
+  MAGIC_PROGRAM_ID,
+  SLOT_HASHES_SYSVAR,
+  VRF_DEFAULT_QUEUE,
+  VRF_EPHEMERAL_QUEUE,
+  VRF_PROGRAM_ID,
+  deriveDelegationPdas,
   deriveMatchPda,
   deriveProfilePda,
+  deriveProgramIdentityPda,
   getDevnetConnection,
   getEphemeralRollupConnection,
   getProgramId,
@@ -173,68 +183,91 @@ export async function launchOnChainMatch(
   await devnetConn.confirmTransaction(sig1, "confirmed");
   const lat1 = Math.round(performance.now() - t0);
 
-  // Immediately call start_match using the zero-popup session key!
-  const startDisc = await anchorDiscriminator("global", "start_match");
-  const startData = concatBytes([startDisc, hexToBytes32(seedHex)]);
-  const startIx = new TransactionInstruction({
-    programId,
-    keys: [
-      { pubkey: matchPda, isSigner: false, isWritable: true },
-      { pubkey: sessionKeypair.publicKey, isSigner: true, isWritable: false },
-    ],
-    data: Buffer.from(startData),
-  });
-
-  const t1 = performance.now();
-  const tx2 = new Transaction().add(startIx);
-  tx2.feePayer = sessionKeypair.publicKey;
-  tx2.recentBlockhash = (await devnetConn.getLatestBlockhash("confirmed")).blockhash;
-  tx2.sign(sessionKeypair);
-  const sig2 = await devnetConn.sendRawTransaction(tx2.serialize(), { skipPreflight: true });
-  await devnetConn.confirmTransaction(sig2, "confirmed");
-  const lat2 = Math.round(performance.now() - t1);
-
-  const nowStr = new Date().toLocaleTimeString([], {
-    hour12: false,
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
-
+  // Step 2: Delegate Match PDA to MagicBlock Ephemeral Rollup (EU Devnet Validator)
+  let isDelegatedToER = false;
+  let delSig = "";
+  let delLat = 0;
+  try {
+    const delDisc = await anchorDiscriminator("global", "delegate_match");
+    const delData = concatBytes([delDisc, writeU64LE(matchId), new Uint8Array([1]), MAGICBLOCK_ER_VALIDATOR.toBytes()]);
+    const { buffer, record, metadata } = deriveDelegationPdas(matchPda);
+    const delIx = new TransactionInstruction({
+      programId,
+      keys: [
+        { pubkey: wallet.publicKey, isSigner: true, isWritable: true },
+        { pubkey: buffer, isSigner: false, isWritable: true },
+        { pubkey: record, isSigner: false, isWritable: true },
+        { pubkey: metadata, isSigner: false, isWritable: true },
+        { pubkey: matchPda, isSigner: false, isWritable: true },
+        { pubkey: programId, isSigner: false, isWritable: false },
+        { pubkey: DELEGATION_PROGRAM_ID, isSigner: false, isWritable: false },
+        { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      ],
+      data: Buffer.from(delData),
+    });
+    const td = performance.now();
+    delSig = await wallet.sendTransaction(new Transaction().add(delIx), devnetConn);
+    await devnetConn.confirmTransaction(delSig, "confirmed");
+    delLat = Math.round(performance.now() - td);
+    isDelegatedToER = true;
+    await new Promise((r) => setTimeout(r, 800));
+  } catch (e) {
+    console.warn("[Ticker Clash] ER delegation skipped, continuing on Devnet L1:", e);
+  }
+  const activeConn = isDelegatedToER ? erConn : devnetConn;
+  const queue = isDelegatedToER ? VRF_EPHEMERAL_QUEUE : VRF_DEFAULT_QUEUE;
+  const [programIdentity] = deriveProgramIdentityPda();
+  const sendSes = async (ix: TransactionInstruction) => {
+    const t = performance.now();
+    const tx = new Transaction().add(ix);
+    tx.feePayer = sessionKeypair.publicKey;
+    tx.recentBlockhash = (await activeConn.getLatestBlockhash("confirmed")).blockhash;
+    tx.sign(sessionKeypair);
+    const sig = await activeConn.sendRawTransaction(tx.serialize(), { skipPreflight: true });
+    await activeConn.confirmTransaction(sig, "confirmed");
+    return { sig, lat: Math.round(performance.now() - t) };
+  };
+  let sig2 = "", lat2 = 0, usedVrf = false;
+  try {
+    const vrfDisc = await anchorDiscriminator("global", "request_vrf_start");
+    const r = await sendSes(new TransactionInstruction({
+      programId, data: Buffer.from(concatBytes([vrfDisc, new Uint8Array([matchId & 0xff])])),
+      keys: [
+        { pubkey: sessionKeypair.publicKey, isSigner: true, isWritable: true },
+        { pubkey: matchPda, isSigner: false, isWritable: true },
+        { pubkey: queue, isSigner: false, isWritable: true },
+        { pubkey: programIdentity, isSigner: false, isWritable: false },
+        { pubkey: VRF_PROGRAM_ID, isSigner: false, isWritable: false },
+        { pubkey: SLOT_HASHES_SYSVAR, isSigner: false, isWritable: false },
+        { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      ],
+    }));
+    sig2 = r.sig; lat2 = r.lat; usedVrf = true;
+  } catch (e) {
+    console.warn("[Ticker Clash] VRF failed, fallback to start_match:", e);
+    const startDisc = await anchorDiscriminator("global", "start_match");
+    const r = await sendSes(new TransactionInstruction({
+      programId, data: Buffer.from(concatBytes([startDisc, hexToBytes32(seedHex)])),
+      keys: [
+        { pubkey: matchPda, isSigner: false, isWritable: true },
+        { pubkey: sessionKeypair.publicKey, isSigner: true, isWritable: false },
+      ],
+    }));
+    sig2 = r.sig; lat2 = r.lat;
+  }
+  const nowStr = new Date().toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
   const telemetry: ChainTelemetryEvent[] = [
-    {
-      id: `onchain-start-${Date.now()}`,
-      instruction: "vrf_roll",
-      round: 1,
-      layer: "Solana Devnet L1",
-      latencyMs: lat2,
-      feeSol: "0.000005 SOL",
-      hash: sig2,
-      detail: `LIVE TX · start_match signed via zero-popup Session Key`,
-      timestamp: nowStr,
-      isLiveOnChain: true,
-    },
-    {
-      id: `onchain-create-${Date.now()}`,
-      instruction: "create_match",
-      round: 1,
-      layer: "Solana Devnet L1",
-      latencyMs: lat1,
-      feeSol: "0.000005 SOL",
-      hash: sig1,
-      detail: `LIVE TX · Match PDA ${shortenWallet(matchPda.toBase58())} initialized on Devnet`,
-      timestamp: nowStr,
-      isLiveOnChain: true,
-    },
+    { id: `onchain-start-${Date.now()}`, instruction: "vrf_roll", round: 1, layer: usedVrf ? "MagicBlock VRF" : isDelegatedToER ? "MagicBlock ER" : "Solana Devnet L1", latencyMs: lat2, feeSol: isDelegatedToER ? "0 SOL" : "0.000005 SOL", hash: sig2, detail: usedVrf ? "LIVE TX · MagicBlock VRF via Session Key" : "LIVE TX · start_match via Session Key", timestamp: nowStr, isLiveOnChain: true },
+    ...(isDelegatedToER ? [{ id: `onchain-del-${Date.now()}`, instruction: "delegate_er" as const, round: 1, layer: "MagicBlock ER" as const, latencyMs: delLat, feeSol: "0.000005 SOL", hash: delSig, detail: "LIVE TX · Match PDA delegated to MagicBlock ER", timestamp: nowStr, isLiveOnChain: true }] : []),
+    { id: `onchain-create-${Date.now()}`, instruction: "create_match", round: 1, layer: "Solana Devnet L1", latencyMs: lat1, feeSol: "0.000005 SOL", hash: sig1, detail: `LIVE TX · Match PDA ${shortenWallet(matchPda.toBase58())} initialized on Devnet`, timestamp: nowStr, isLiveOnChain: true },
   ];
-
   return {
     session: {
       matchId,
       matchPda,
       authority: wallet.publicKey,
       sessionKeypair,
-      isDelegatedToER: false,
+      isDelegatedToER,
       devnetConn,
       erConn,
     },
@@ -370,6 +403,32 @@ export async function recordMatchResultOnChain(
   round: number
 ): Promise<ChainTelemetryEvent> {
   const programId = getProgramId();
+  if (session.isDelegatedToER) {
+    try {
+      const uDisc = await anchorDiscriminator("global", "commit_and_undelegate_match");
+      const uIx = new TransactionInstruction({
+        programId, data: Buffer.from(uDisc),
+        keys: [
+          { pubkey: session.sessionKeypair.publicKey, isSigner: true, isWritable: true },
+          { pubkey: session.matchPda, isSigner: false, isWritable: true },
+          { pubkey: MAGIC_PROGRAM_ID, isSigner: false, isWritable: false },
+          { pubkey: MAGIC_CONTEXT_ID, isSigner: false, isWritable: true },
+        ],
+      });
+      const txU = new Transaction().add(uIx);
+      txU.feePayer = session.sessionKeypair.publicKey;
+      txU.recentBlockhash = (await session.erConn.getLatestBlockhash("confirmed")).blockhash;
+      txU.sign(session.sessionKeypair);
+      const uSig = await session.erConn.sendRawTransaction(txU.serialize(), { skipPreflight: true });
+      await session.erConn.confirmTransaction(uSig, "confirmed");
+      for (let i = 0; i < 12; i++) {
+        await new Promise((r) => setTimeout(r, 700));
+        const info = await session.devnetConn.getAccountInfo(session.matchPda);
+        if (info && info.owner.equals(programId)) break;
+      }
+      session.isDelegatedToER = false;
+    } catch (e) { console.warn("[Ticker Clash] undelegate failed:", e); }
+  }
   const [profilePda] = deriveProfilePda(wallet.publicKey);
   const disc = await anchorDiscriminator("global", "record_match_result");
 

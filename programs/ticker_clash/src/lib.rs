@@ -1,11 +1,10 @@
 use anchor_lang::prelude::*;
-
-#[cfg(feature = "magicblock")]
-use ephemeral_rollups_sdk::anchor::{commit, delegate, ephemeral};
-#[cfg(feature = "magicblock")]
+use ephemeral_rollups_sdk::anchor::{commit, delegate, ephemeral, vrf, vrf_callback};
 use ephemeral_rollups_sdk::cpi::DelegateConfig;
-#[cfg(feature = "magicblock")]
-use ephemeral_rollups_sdk::ephem::commit_and_undelegate_accounts;
+use ephemeral_rollups_sdk::ephem::MagicIntentBundleBuilder;
+use ephemeral_rollups_sdk::vrf::instructions::{create_request_randomness_ix_const, RequestRandomnessParams};
+use ephemeral_rollups_sdk::vrf::types::SerializableAccountMeta;
+
 
 pub mod logic;
 pub mod state;
@@ -13,9 +12,9 @@ pub mod state;
 use state::*;
 
 // Replaced automatically when running `anchor keys sync`
-declare_id!("TC1ash1111111111111111111111111111111111111");
+declare_id!("EDWtsHiQ48jTSTXymdbr7kE6RQXMAVBDg38tALnBnrXP");
 
-#[cfg_attr(feature = "magicblock", ephemeral)]
+#[ephemeral]
 #[program]
 pub mod ticker_clash {
     use super::*;
@@ -66,6 +65,15 @@ pub mod ticker_clash {
         let key = ctx.accounts.player.key();
         ctx.accounts.game.join(key)
     }
+    pub fn delegate_match(ctx: Context<DelegateMatch>, match_id: u64, validator: Option<Pubkey>) -> Result<()> {
+        let k = ctx.accounts.payer.key();
+        let b = match_id.to_le_bytes();
+        ctx.accounts.delegate_pda(&ctx.accounts.payer, &[b"match", k.as_ref(), &b], DelegateConfig { commit_frequency_ms: 30_000, validator })?;
+        Ok(())
+    }
+    pub fn callback_vrf_start(ctx: Context<CallbackVrfStart>, randomness: [u8; 32]) -> Result<()> {
+        ctx.accounts.game.start(randomness)
+    }
 
     /// Starts the match, fills empty seats with bots, shuffles & deals Round 1.
     /// Accepts either `authority` or the registered `session_key`.
@@ -75,33 +83,6 @@ pub mod ticker_clash {
             GameError::Unauthorized
         );
         ctx.accounts.game.start(seed)
-    }
-
-    /// Delegate the Match PDA to a MagicBlock Ephemeral Rollup for sub-50ms, zero-fee rounds.
-    #[cfg(feature = "magicblock")]
-    pub fn delegate_match(ctx: Context<DelegateMatch>, match_id: u64) -> Result<()> {
-        ctx.accounts.delegate_pda(
-            &ctx.accounts.authority,
-            &[
-                b"match",
-                ctx.accounts.authority.key().as_ref(),
-                &match_id.to_le_bytes(),
-            ],
-            DelegateConfig::default(),
-        )?;
-        Ok(())
-    }
-
-    /// Commit final Match state from MagicBlock ER back to Solana L1 and undelegate.
-    #[cfg(feature = "magicblock")]
-    pub fn commit_and_undelegate_match(ctx: Context<CommitMatch>) -> Result<()> {
-        commit_and_undelegate_accounts(
-            &ctx.accounts.authority,
-            vec![&ctx.accounts.game.to_account_info()],
-            &ctx.accounts.magic_context,
-            &ctx.accounts.magic_program,
-        )?;
-        Ok(())
     }
 
     pub fn play_card(ctx: Context<PlayerAction>, hand_index: u8) -> Result<()> {
@@ -127,6 +108,32 @@ pub mod ticker_clash {
 
     pub fn resolve_round(ctx: Context<ResolveRound>) -> Result<()> {
         ctx.accounts.game.resolve_round()
+    }
+    pub fn commit_and_undelegate_match(ctx: Context<CommitMatch>) -> Result<()> {
+        require!(ctx.accounts.game.is_authorized_operator(&ctx.accounts.payer.key()), GameError::Unauthorized);
+        ctx.accounts.game.exit(&crate::ID)?;
+        MagicIntentBundleBuilder::new(
+            ctx.accounts.payer.to_account_info(),
+            ctx.accounts.magic_context.to_account_info(),
+            ctx.accounts.magic_program.to_account_info(),
+        ).commit_and_undelegate(&[ctx.accounts.game.to_account_info()]).build_and_invoke()?;
+        Ok(())
+    }
+    pub fn request_vrf_start(ctx: Context<RequestVrfStart>, client_seed: u8) -> Result<()> {
+        require!(ctx.accounts.game.is_authorized_operator(&ctx.accounts.payer.key()), GameError::Unauthorized);
+        require!(ctx.accounts.game.status == MatchStatus::Lobby, GameError::NotInLobby);
+        const PID: Pubkey = ephemeral_rollups_sdk::vrf::consts::program_identity_pubkey(&crate::ID);
+        let mut seed = [0u8; 32];
+        seed[0] = client_seed;
+        seed[1..9].copy_from_slice(&ctx.accounts.game.match_id.to_le_bytes());
+        let ix = create_request_randomness_ix_const(RequestRandomnessParams {
+            payer: ctx.accounts.payer.key(), oracle_queue: ctx.accounts.oracle_queue.key(),
+            callback_program_id: crate::ID, callback_discriminator: instruction::CallbackVrfStart::DISCRIMINATOR.to_vec(),
+            caller_seed: seed, callback_args: None,
+            accounts_metas: Some(vec![SerializableAccountMeta { pubkey: ctx.accounts.game.key(), is_signer: false, is_writable: true }]),
+        }, PID);
+        ctx.accounts.invoke_signed_vrf(&ctx.accounts.payer.to_account_info(), &ix)?;
+        Ok(())
     }
 
     /// Permanently records a finished match into the player's Devnet Leaderboard Profile
@@ -195,26 +202,7 @@ pub struct StartMatch<'info> {
     pub authority: Signer<'info>,
 }
 
-#[cfg(feature = "magicblock")]
-#[delegate]
-#[derive(Accounts)]
-pub struct DelegateMatch<'info> {
-    #[account(mut)]
-    pub authority: Signer<'info>,
-    /// CHECK: Match PDA delegated to MagicBlock ER
-    #[account(mut, del)]
-    pub pda: AccountInfo<'info>,
-}
 
-#[cfg(feature = "magicblock")]
-#[commit]
-#[derive(Accounts)]
-pub struct CommitMatch<'info> {
-    #[account(mut)]
-    pub authority: Signer<'info>,
-    #[account(mut)]
-    pub game: Box<Account<'info, Match>>,
-}
 
 #[derive(Accounts)]
 pub struct PlayerAction<'info> {
@@ -247,6 +235,32 @@ pub struct RecordMatchResult<'info> {
     pub system_program: Program<'info, System>,
 }
 
+#[delegate]
+#[derive(Accounts)]
+#[instruction(match_id: u64)]
+pub struct DelegateMatch<'info> {
+    #[account(mut)] pub payer: Signer<'info>,
+    /// CHECK: Match PDA
+    #[account(mut, del, seeds = [b"match", payer.key().as_ref(), &match_id.to_le_bytes()], bump)]
+    pub pda: UncheckedAccount<'info>,
+}
+#[vrf]
+#[derive(Accounts)]
+pub struct RequestVrfStart<'info> {
+    #[account(mut)] pub payer: Signer<'info>,
+    #[account(mut)] pub game: Box<Account<'info, Match>>,
+    /// CHECK: VRF oracle queue
+    #[account(mut)] pub oracle_queue: UncheckedAccount<'info>,
+}
+#[vrf_callback]
+#[derive(Accounts)]
+pub struct CallbackVrfStart<'info> { #[account(mut)] pub game: Box<Account<'info, Match>>, }
+#[commit]
+#[derive(Accounts)]
+pub struct CommitMatch<'info> {
+    #[account(mut)] pub payer: Signer<'info>,
+    #[account(mut)] pub game: Box<Account<'info, Match>>,
+}
 #[error_code]
 pub enum GameError {
     #[msg("Unauthorized operator")]

@@ -8,3 +8,4 @@ target/
 .anchor/
 test-ledger/
 *.zip
+target

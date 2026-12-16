@@ -1,5 +1,4 @@
 use anchor_lang::prelude::*;
-use anchor_lang::solana_program::hash::hashv;
 
 use crate::state::*;
 use crate::GameError;
@@ -13,12 +12,15 @@ impl Match {
     // PRNG stream derived from VRF `seed`
     // ---------------------------------------------------------------------
     fn next_rand(&mut self) -> u64 {
-        let counter = self.rng_counter.to_le_bytes();
-        let h = hashv(&[&self.seed[..], &counter[..]]);
+        let mut z = u64::from_le_bytes(self.seed[0..8].try_into().unwrap())
+            ^ u64::from_le_bytes(self.seed[8..16].try_into().unwrap()).rotate_left(17)
+            ^ u64::from_le_bytes(self.seed[16..24].try_into().unwrap()).rotate_left(33)
+            ^ u64::from_le_bytes(self.seed[24..32].try_into().unwrap()).rotate_left(49);
+        z = z.wrapping_add((self.rng_counter as u64).wrapping_mul(0x9e3779b97f4a7c15));
         self.rng_counter = self.rng_counter.wrapping_add(1);
-        let mut b = [0u8; 8];
-        b.copy_from_slice(&h.to_bytes()[..8]);
-        u64::from_le_bytes(b)
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+        z ^ (z >> 31)
     }
 
     fn rand_below(&mut self, n: u64) -> u64 {
