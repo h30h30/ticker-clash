@@ -1,0 +1,24 @@
+[package]
+name = "ticker_clash"
+version = "0.2.0"
+description = "Ticker Clash - 4-player CoinGecko-powered on-chain card game for Solana Blitz v11"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "ticker_clash"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-idl = []
+no-log-ix-name = []
+idl-build = ["anchor-lang/idl-build"]
+# Enable MagicBlock Ephemeral Rollups & VRF once verified against your local Anchor CLI:
+magicblock = ["dep:ephemeral-rollups-sdk", "dep:ephemeral-vrf-sdk"]
+
+[dependencies]
+anchor-lang = { version = "0.30.1", features = ["init-if-needed"] }
+ephemeral-rollups-sdk = { version = "0.2.9", features = ["anchor"], optional = true }
+ephemeral-vrf-sdk = { version = "0.1.2", features = ["anchor"], optional = true }
