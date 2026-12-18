@@ -55,13 +55,29 @@ interface CachedPool {
 const poolCache: Partial<Record<DeckTheme, CachedPool>> = {};
 
 function parseTheme(raw: string | null): DeckTheme {
-  if (raw === "solana" || raw === "meme") return raw;
+  if (raw === "meme") return "meme";
   return "full";
 }
 
+const DERIV_NAME_RE =
+  /\b(usd|usdt|usdc|dollar|euro|treasury|t-bill|stablecoin|staked|restaked|wrapped|bridged|pegged|liquid staking|tether gold|pax gold)\b/i;
+
 function isExcluded(c: RawMarketCoin): boolean {
+  const id = (c.id || "").toLowerCase();
   const sym = (c.symbol || "").toUpperCase();
-  return EXCLUDED_IDS.has(c.id) || EXCLUDED_SYMBOLS.has(sym);
+  const name = (c.name || "").toLowerCase();
+  if (EXCLUDED_IDS.has(id) || EXCLUDED_SYMBOLS.has(sym)) return true;
+  if (
+    sym.includes("USD") || sym.startsWith("EUR") || sym.includes("XAU") || sym.includes("PAXG") ||
+    (sym.endsWith("SOL") && sym !== "SOL") ||
+    (sym.endsWith("BTC") && sym !== "BTC") ||
+    (sym.endsWith("ETH") && sym !== "ETH")
+  ) return true;
+  if (DERIV_NAME_RE.test(name) || DERIV_NAME_RE.test(id.replace(/-/g, " "))) return true;
+  const p = c.current_price ?? 0;
+  const c24 = Math.abs(c.price_change_percentage_24h ?? 0);
+  const c7 = Math.abs(c.price_change_percentage_7d_in_currency ?? 0);
+  return p >= 0.985 && p <= 1.015 && c24 < 0.6 && c7 < 1.0;
 }
 
 function downsampleSparkline(prices?: number[]): number[] {
@@ -192,7 +208,7 @@ export async function GET(request: Request) {
     headers: { accept: "application/json" },
     source: "coingecko-demo",
   });
-  const cat = theme === "solana" ? "&category=solana-ecosystem" : theme === "meme" ? "&category=meme-token" : "";
+  const cat = theme === "meme" ? "&category=meme-token" : "";
   const perPage = theme === "full" ? 150 : 100;
   let lastErr: unknown = null;
 

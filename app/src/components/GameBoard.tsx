@@ -827,18 +827,13 @@ export function GameBoard() {
                   <div className="text-[10px] font-mono uppercase tracking-widest text-brass-400 mb-2">
                     1. Market Deck Theme (CoinGecko Live Pool)
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {(
                       [
                         {
                           id: "full",
                           title: "Full Market",
                           desc: "Trending + Top-150 Blue-Chips & Long-Tail",
-                        },
-                        {
-                          id: "solana",
-                          title: "Solana Ecosystem",
-                          desc: "SOL, JUP, RAY, JTO, PYTH & Solana tokens",
                         },
                         {
                           id: "meme",

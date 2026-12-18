@@ -103,7 +103,7 @@ export function TrophyVaultModal({
                   <div className="flex justify-between">
                     <span className="text-stone-400">Arena:</span>
                     <span className="text-stone-300">
-                      {DECK_THEME_LABELS[t.deckTheme]} · {STAT_MODE_LABELS[t.statMode]}
+                      {(DECK_THEME_LABELS[t.deckTheme] ?? "Full Market")} · {STAT_MODE_LABELS[t.statMode]}
                     </span>
                   </div>
                 </div>

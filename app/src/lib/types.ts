@@ -4,7 +4,7 @@ export type StatMode = "balanced_volmcap" | "classic_volume" | "all_five";
 
 export type GameMode = "rounds" | "sets";
 
-export type DeckTheme = "full" | "solana" | "meme";
+export type DeckTheme = "full" | "meme";
 
 export interface MatchConfig {
   gameMode: GameMode;

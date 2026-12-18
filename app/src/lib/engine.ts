@@ -72,7 +72,6 @@ export const STAT_MODE_LABELS: Record<StatMode, string> = {
 
 export const DECK_THEME_LABELS: Record<DeckTheme, string> = {
   full: "Full Market",
-  solana: "Solana Ecosystem",
   meme: "Meme Arena",
 };
 
