@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+
+export const dynamic = "force-dynamic";
 import fallbackData from "../../../../data/snapshot.json";
 import { DeckResponse, DeckTheme, TokenCardData } from "@/lib/types";
 
@@ -150,118 +152,98 @@ export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const forceRefresh = searchParams.get("refresh") === "1";
   const theme = parseTheme(searchParams.get("theme"));
-
-  const apiKey = process.env.COINGECKO_API_KEY?.trim();
-  const tier = (process.env.COINGECKO_API_TIER || "pro").toLowerCase();
-
-  if (!apiKey || apiKey === "your_coingecko_analyst_api_key") {
-    return NextResponse.json({
-      ...(fallbackData as DeckResponse),
-      theme,
-      cards: shuffleCopy((fallbackData as DeckResponse).cards),
-    });
-  }
+  const noStore = { "Cache-Control": "no-store, max-age=0" };
 
   const cached = poolCache[theme];
   if (!forceRefresh && cached && Date.now() < cached.expiresAt) {
-    return NextResponse.json({
-      source: cached.source,
-      theme,
-      fetchedAt: cached.fetchedAt,
-      cards: buildStratifiedDeck(theme, cached.trending, cached.marketList),
-    } satisfies DeckResponse);
+    return NextResponse.json(
+      {
+        source: cached.source,
+        theme,
+        fetchedAt: cached.fetchedAt,
+        cards: buildStratifiedDeck(theme, cached.trending, cached.marketList),
+      } satisfies DeckResponse,
+      { headers: { ...noStore, "X-Deck-Source": `${cached.source}-cache` } }
+    );
   }
-
+  const apiKey = process.env.COINGECKO_API_KEY?.trim();
+  const tier = (process.env.COINGECKO_API_TIER || "demo").trim().toLowerCase();
+  const hasKey = Boolean(apiKey && apiKey !== "your_coingecko_analyst_api_key");
   const isPro = tier === "pro" || tier === "analyst";
-  const baseUrl = isPro
-    ? "https://pro-api.coingecko.com/api/v3"
-    : "https://api.coingecko.com/api/v3";
 
-  const headers: Record<string, string> = {
-    accept: "application/json",
-    ...(isPro ? { "x-cg-pro-api-key": apiKey } : { "x-cg-demo-api-key": apiKey }),
-  };
-
-  try {
-    const categoryParam =
-      theme === "solana"
-        ? "&category=solana-ecosystem"
-        : theme === "meme"
-        ? "&category=meme-token"
-        : "";
-    const perPage = theme === "full" ? 150 : 100;
-
-    const [trendingRes, marketRes] = await Promise.all([
-      fetch(`${baseUrl}/search/trending`, { headers, cache: "no-store" }),
-      fetch(
-        `${baseUrl}/coins/markets?vs_currency=usd${categoryParam}&order=market_cap_desc&per_page=${perPage}&page=1&sparkline=true&price_change_percentage=24h,7d`,
-        { headers, cache: "no-store" }
-      ),
-    ]);
-
-    if (!marketRes.ok) {
-      throw new Error(`CoinGecko markets failed (${theme}): ${marketRes.status}`);
-    }
-
-    const rawMarkets: RawMarketCoin[] = await marketRes.json();
-    let trendingIds: string[] = [];
-
-    if (trendingRes.ok) {
-      const trendingJson = await trendingRes.json();
-      trendingIds = (trendingJson?.coins || [])
-        .map((entry: { item?: { id?: string } }) => entry?.item?.id)
-        .filter((id: unknown): id is string => typeof id === "string" && !EXCLUDED_IDS.has(id));
-    }
-
-    const trendingIdSet = new Set(trendingIds);
-    let cleanTrending: TokenCardData[] = [];
-
-    if (theme === "full" && trendingIds.length > 0) {
-      const idsParam = encodeURIComponent(trendingIds.slice(0, 15).join(","));
-      const trendMarketRes = await fetch(
-        `${baseUrl}/coins/markets?vs_currency=usd&ids=${idsParam}&sparkline=true&price_change_percentage=24h,7d`,
-        { headers, cache: "no-store" }
-      );
-      if (trendMarketRes.ok) {
-        const rawTrending: RawMarketCoin[] = await trendMarketRes.json();
-        cleanTrending = rawTrending
-          .filter((c) => !isExcluded(c) && (c.market_cap ?? 0) > 0 && (c.total_volume ?? 0) > 0)
-          .map((c, i) => mapMarketCoin(c, true, i));
-      }
-    }
-
-    const cleanMarkets = rawMarkets
-      .filter((c) => !isExcluded(c) && (c.market_cap ?? 0) > 0 && (c.total_volume ?? 0) > 0)
-      .map((c, i) => mapMarketCoin(c, trendingIdSet.has(c.id), i));
-
-    const cards = buildStratifiedDeck(theme, cleanTrending, cleanMarkets);
-    if (cards.length < 24) {
-      throw new Error(`Insufficient tokens returned for theme ${theme}: ${cards.length}`);
-    }
-
-    const source: CachedPool["source"] = isPro ? "coingecko-analyst" : "coingecko-demo";
-    const fetchedAt = new Date().toISOString();
-
-    poolCache[theme] = {
-      source,
-      fetchedAt,
-      trending: cleanTrending,
-      marketList: cleanMarkets,
-      expiresAt: Date.now() + POOL_CACHE_TTL_MS,
-    };
-
-    return NextResponse.json({
-      source,
-      theme,
-      fetchedAt,
-      cards,
-    } satisfies DeckResponse);
-  } catch (err) {
-    console.error(`[Ticker Clash] CoinGecko fetch error (${theme}), using fallback:`, err);
-    return NextResponse.json({
-      ...(fallbackData as DeckResponse),
-      theme,
-      cards: shuffleCopy((fallbackData as DeckResponse).cards),
+  type Attempt = { baseUrl: string; headers: Record<string, string>; source: CachedPool["source"] };
+  const attempts: Attempt[] = [];
+  if (hasKey && isPro) {
+    attempts.push({
+      baseUrl: "https://pro-api.coingecko.com/api/v3",
+      headers: { accept: "application/json", "x-cg-pro-api-key": apiKey! },
+      source: "coingecko-analyst",
     });
   }
+  if (hasKey) {
+    attempts.push({
+      baseUrl: "https://api.coingecko.com/api/v3",
+      headers: { accept: "application/json", "x-cg-demo-api-key": apiKey! },
+      source: "coingecko-demo",
+    });
+  }
+  attempts.push({
+    baseUrl: "https://api.coingecko.com/api/v3",
+    headers: { accept: "application/json" },
+    source: "coingecko-demo",
+  });
+  const cat = theme === "solana" ? "&category=solana-ecosystem" : theme === "meme" ? "&category=meme-token" : "";
+  const perPage = theme === "full" ? 150 : 100;
+  let lastErr: unknown = null;
+
+  for (const a of attempts) {
+    try {
+      const mUrl = `${a.baseUrl}/coins/markets?vs_currency=usd${cat}&order=market_cap_desc&per_page=${perPage}&page=1&sparkline=true&price_change_percentage=24h,7d`;
+      const mRes = await fetch(mUrl, { headers: a.headers, cache: "no-store" });
+      if (!mRes.ok) throw new Error(`CG ${a.source} (${theme}): ${mRes.status}`);
+      const rawMarkets: RawMarketCoin[] = await mRes.json();
+
+      let trendingIdSet = new Set<string>();
+      let cleanTrending: TokenCardData[] = [];
+      if (theme === "full") {
+        const tRes = await fetch(`${a.baseUrl}/search/trending`, { headers: a.headers, cache: "no-store" });
+        if (tRes.ok) {
+          const tJson = await tRes.json();
+          const ids = (tJson?.coins || [])
+            .map((e: { item?: { id?: string } }) => e?.item?.id)
+            .filter((id: unknown): id is string => typeof id === "string" && !EXCLUDED_IDS.has(id));
+          trendingIdSet = new Set(ids);
+          if (ids.length > 0) {
+            const idsParam = encodeURIComponent(ids.slice(0, 15).join(","));
+            const tmRes = await fetch(`${a.baseUrl}/coins/markets?vs_currency=usd&ids=${idsParam}&sparkline=true&price_change_percentage=24h,7d`, { headers: a.headers, cache: "no-store" });
+            if (tmRes.ok) {
+              const rawT: RawMarketCoin[] = await tmRes.json();
+              cleanTrending = rawT
+                .filter((c) => !isExcluded(c) && (c.market_cap ?? 0) > 0 && (c.total_volume ?? 0) > 0)
+                .map((c, i) => mapMarketCoin(c, true, i));
+            }
+          }
+        }
+      }
+      const cleanMarkets = rawMarkets
+        .filter((c) => !isExcluded(c) && (c.market_cap ?? 0) > 0 && (c.total_volume ?? 0) > 0)
+        .map((c, i) => mapMarketCoin(c, trendingIdSet.has(c.id), i));
+      const cards = buildStratifiedDeck(theme, cleanTrending, cleanMarkets);
+      if (cards.length < 24) throw new Error(`Insufficient tokens (${theme}): ${cards.length}`);
+
+      const fetchedAt = new Date().toISOString();
+      poolCache[theme] = { source: a.source, fetchedAt, trending: cleanTrending, marketList: cleanMarkets, expiresAt: Date.now() + POOL_CACHE_TTL_MS };
+      return NextResponse.json(
+        { source: a.source, theme, fetchedAt, cards } satisfies DeckResponse,
+        { headers: { ...noStore, "X-Deck-Source": a.source } }
+      );
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  console.error(`[Ticker Clash] CoinGecko failed (${theme}):`, lastErr);
+  return NextResponse.json(
+    { ...(fallbackData as DeckResponse), theme, cards: shuffleCopy((fallbackData as DeckResponse).cards) },
+    { headers: { ...noStore, "X-Deck-Source": "fallback" } }
+  );
 }
