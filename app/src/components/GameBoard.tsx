@@ -996,7 +996,7 @@ export function GameBoard() {
                   disabled={loadingDeck || !deckData || onChainBusy}
                   className="px-7 py-3.5 rounded-xl brass-plate text-walnut-950 font-display font-extrabold text-base tracking-widest uppercase shadow-brass-glow hover:brightness-110 active:scale-[0.98] transition disabled:opacity-50"
                 >
-                  {loadingDeck ? "Dealing Live Market..." : "Quick Play (1 vs 3 Bots)"}
+                  {loadingDeck ? "Dealing Live Market..." : "Play Demo (Local · 1 vs 3 Bots)"}
                 </button>
                 <button
                   onClick={startOnChainPlay}
@@ -1018,8 +1018,8 @@ export function GameBoard() {
                   {onChainBusy
                     ? "Confirming Devnet Tx..."
                     : connected
-                    ? "Play On-Chain (Devnet)"
-                    : "Connect Wallet for On-Chain"}
+                    ? "Play On-Chain (ER + VRF)"
+                    : "Connect Wallet · Play On-Chain"}
                 </button>
                 <button
                   onClick={() => fetchDeck(config.deckTheme, true)}
@@ -1030,6 +1030,11 @@ export function GameBoard() {
                   Shuffle New Tokens
                 </button>
               </div>
+              <p className="mt-2.5 text-center text-[11px] font-mono text-brass-200/75 max-w-xl mx-auto">
+                {connected
+                  ? "Wallet connected on Devnet · Play On-Chain creates a Match PDA, runs zero-popup MagicBlock ER + VRF rounds, and saves wins to Leaderboard."
+                  : "Demo plays locally (not saved). Connect a Devnet wallet to create a Match PDA, run gasless MagicBlock ER + VRF rounds, and record Leaderboard wins."}
+              </p>
             </div>
           ) : (
             /* ==================== ACTIVE BOARD GAME TABLE ==================== */
@@ -1137,8 +1142,13 @@ export function GameBoard() {
                       : "bg-black/28 border-brass-400/30 shadow-inner"
                   }`}
                 >
-                  <div className="mb-3 px-3.5 py-1 rounded-full bg-black/65 border border-brass-500/40 text-xs text-brass-200 font-medium text-center">
-                    {statusBanner}
+                  <div className="mb-3 flex flex-wrap items-center justify-center gap-2">
+                    <span className={`px-2.5 py-1 rounded-full text-[10px] font-mono font-bold uppercase tracking-wider border ${onChainSession ? "bg-emerald-500/20 border-emerald-400/70 text-emerald-200" : "bg-amber-500/15 border-amber-400/50 text-amber-200"}`}>
+                      {onChainSession ? "LIVE ON-CHAIN · MAGICBLOCK ER + VRF" : "DEMO MODE · LOCAL ONLY (NOT SAVED)"}
+                    </span>
+                    <div className="px-3.5 py-1 rounded-full bg-black/65 border border-brass-500/40 text-xs text-brass-200 font-medium text-center">
+                      {statusBanner}
+                    </div>
                   </div>
 
                   {game.phase === "intermission" && game.intermission ? (
@@ -1229,6 +1239,11 @@ export function GameBoard() {
                           Restart &amp; Change Mode
                         </button>
                       </div>
+                      {!onChainSession && (
+                        <p className="mt-2 text-center text-[11px] font-mono text-amber-200/85">
+                          {connected ? "Demo mode (not saved on-chain). Click Restart & Change Mode to play On-Chain and record wins on Devnet." : "Demo mode (not saved on-chain). Connect a Devnet wallet & play On-Chain to save wins to your PlayerProfile PDA."}
+                        </p>
+                      )}
                     </div>
                   ) : (
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 items-center justify-items-center w-full pt-2">
